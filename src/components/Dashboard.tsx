@@ -35,6 +35,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
 }) => {
   const t = TRANSLATIONS[language];
   const [isListening, setIsListening] = useState(false);
+  const [voiceIncidentCard, setVoiceIncidentCard] = useState<{ topic: string; guidanceText: string } | null>(null);
 
   const handleMicClick = () => {
     if (isListening) {
@@ -51,13 +52,21 @@ export const Dashboard: React.FC<DashboardProps> = ({
       (spokenText) => {
         setListeningText(`Spoken: "${spokenText}"`);
         setIsListening(false);
+
+        // Evaluate spoken input & trigger spoken emergency voice output
+        const guidance = VoiceEngine.speakIncidentGuidance(spokenText, language);
+        setVoiceIncidentCard(guidance);
       },
       (err) => {
-        console.warn('STT Error:', err);
+        console.warn('STT Notice:', err);
+        setListeningText(err);
         setIsListening(false);
       },
       () => {
         setIsListening(false);
+      },
+      (interimText) => {
+        setListeningText(`Listening: "${interimText}"...`);
       }
     );
   };
@@ -103,6 +112,59 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
       {/* Viewport: 4-Button Menu */}
       <div className="view-content">
+        {/* Voice Incident Guidance Audio Card */}
+        {voiceIncidentCard && (
+          <div
+            style={{
+              background: 'linear-gradient(135deg, #1e3a8a 0%, #0d9488 100%)',
+              color: '#ffffff',
+              borderRadius: '12px',
+              padding: '14px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '8px',
+              boxShadow: '0 4px 12px rgba(13, 148, 136, 0.25)',
+              border: '1px solid #2dd4bf'
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <Volume2 size={20} color="#5eead4" />
+                <strong style={{ fontSize: '0.95rem' }}>{voiceIncidentCard.topic}</strong>
+              </div>
+              <button
+                onClick={() => setVoiceIncidentCard(null)}
+                style={{ background: 'transparent', border: 'none', color: '#99f6e4', cursor: 'pointer', fontWeight: 700 }}
+              >
+                ✕
+              </button>
+            </div>
+            <p style={{ fontSize: '0.85rem', opacity: 0.95, lineHeight: 1.4, margin: 0 }}>
+              {voiceIncidentCard.guidanceText}
+            </p>
+            <button
+              onClick={() => VoiceEngine.speakText(voiceIncidentCard.guidanceText, language)}
+              style={{
+                alignSelf: 'flex-start',
+                background: '#ffffff',
+                color: '#0f766e',
+                border: 'none',
+                padding: '6px 12px',
+                borderRadius: '16px',
+                fontSize: '0.78rem',
+                fontWeight: 700,
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                marginTop: '4px'
+              }}
+            >
+              <Volume2 size={14} /> Replay Spoken Protocol
+            </button>
+          </div>
+        )}
+
         <div className="dashboard-grid">
           {/* Button 1 (Red): New Screening */}
           <button

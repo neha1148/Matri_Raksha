@@ -34,6 +34,12 @@ export const RiskResult: React.FC<RiskResultProps> = ({
   const [currentSyncStatus, setCurrentSyncStatus] = useState(screening.syncStatus);
   const [showActionsModal, setShowActionsModal] = useState(false);
 
+  // Auto-speak clinical incident response guidance on component load
+  React.useEffect(() => {
+    const symptomsText = screening.symptoms.join(', ') || 'Severe Hypertension';
+    VoiceEngine.speakIncidentGuidance(symptomsText, language);
+  }, []);
+
   const handleSendAlertToMO = () => {
     if (isOnlineSimulated) {
       LocalEncryptedDatabase.updateSyncStatus(screening.id, 'SYNCED_TO_MO');
@@ -47,8 +53,11 @@ export const RiskResult: React.FC<RiskResultProps> = ({
   };
 
   const handleReadResultAudio = () => {
-    const alertMessage = `${t.highRiskRed}. Patient ${screening.patientName}. Vitals ${screening.systolicBP} over ${screening.diastolicBP} BP. Symptoms: ${screening.symptoms.join(', ')}. Immediate action required!`;
-    VoiceEngine.speakText(alertMessage, language);
+    const symptomsText = screening.symptoms.join(', ') || 'Severe Hypertension';
+    const alertMessage = `${t.highRiskRed}. Patient ${screening.patientName}. Vitals ${screening.systolicBP} over ${screening.diastolicBP} BP. Symptoms: ${symptomsText}.`;
+    VoiceEngine.speakText(alertMessage, language, () => {
+      VoiceEngine.speakIncidentGuidance(symptomsText, language);
+    });
   };
 
   return (

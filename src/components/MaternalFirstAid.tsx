@@ -118,6 +118,33 @@ export const MaternalFirstAid: React.FC<MaternalFirstAidProps> = ({ language, on
               {/* Accordion Body Steps */}
               {isExpanded && (
                 <div style={{ padding: '12px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                  {/* Play complete topic voice guide button */}
+                  <button
+                    onClick={() => {
+                      const fullProtocolText = `${titleText}. Emergency Protocol: ${topic.steps
+                        .map((s) => `${s.stepNumber}. ${s.text[language] || s.text.en}`)
+                        .join('. ')}`;
+                      VoiceEngine.speakText(fullProtocolText, language);
+                    }}
+                    style={{
+                      background: 'linear-gradient(135deg, #1e88e5 0%, #0d9488 100%)',
+                      color: '#ffffff',
+                      border: 'none',
+                      padding: '8px 12px',
+                      borderRadius: '8px',
+                      fontSize: '0.8rem',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '6px',
+                      marginBottom: '4px'
+                    }}
+                  >
+                    <Volume2 size={16} /> Play Complete Protocol Audio ({language.toUpperCase()})
+                  </button>
+
                   {topic.steps.map((step) => {
                     const stepText = step.text[language] || step.text.en;
                     return (

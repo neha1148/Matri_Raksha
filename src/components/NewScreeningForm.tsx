@@ -87,7 +87,10 @@ export const NewScreeningForm: React.FC<NewScreeningFormProps> = ({
           }
         }
       },
-      () => setIsMicListening(false),
+      (err) => {
+        console.warn('STT New Screening Notice:', err);
+        setIsMicListening(false);
+      },
       () => setIsMicListening(false)
     );
   };

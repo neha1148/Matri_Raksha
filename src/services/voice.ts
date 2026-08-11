@@ -237,28 +237,64 @@ export class VoiceEngine {
     }
   }
 
+  private static mediaStream: MediaStream | null = null;
+  private static audioAnalyser: AnalyserNode | null = null;
+  private static accumulatedTranscript: string = '';
+
   /**
    * Speech-To-Text (STT): Starts listening to ASHA worker speaking symptoms in Hindi, Marathi, Telugu, or English.
    */
-  public static startListening(
+  public static async startListening(
     lang: LanguageCode,
     onResult: (spokenText: string) => void,
     onError?: (err: string) => void,
-    onEnd?: () => void
-  ): boolean {
+    onEnd?: () => void,
+    onInterimResult?: (interimText: string) => void
+  ): Promise<boolean> {
     this.playAudioFeedback('mic_start');
+    this.accumulatedTranscript = '';
 
+    // 1. Request microphone permission explicitly via getUserMedia first
+    if (typeof navigator !== 'undefined' && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        this.mediaStream = stream;
+
+        // Connect Web Audio API Analyser for audio presence detection
+        try {
+          const ctx = this.initAudioCtx();
+          if (ctx) {
+            const source = ctx.createMediaStreamSource(stream);
+            const analyser = ctx.createAnalyser();
+            analyser.fftSize = 256;
+            source.connect(analyser);
+            this.audioAnalyser = analyser;
+          }
+        } catch (e) {
+          console.warn('AudioAnalyser setup warning:', e);
+        }
+      } catch (err: any) {
+        console.warn('Microphone permission denied:', err);
+        const permErr = 'Microphone access blocked. Please click the lock/mic icon in browser address bar to allow.';
+        if (onError) onError(permErr);
+        if (onEnd) onEnd();
+        return false;
+      }
+    }
+
+    // 2. Initialize Web Speech API Recognition
     const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
 
     if (!SpeechRecognition) {
       console.log('Native SpeechRecognition API missing. Using multi-language simulated input.');
+      if (onError) onError('SpeechRecognition API missing in browser. Using simulation mode.');
       this.simulateSpeechInput(lang, onResult, onEnd);
       return false;
     }
 
     try {
-      if (this.recognition && this.isListening) {
-        this.recognition.abort();
+      if (this.recognition) {
+        try { this.recognition.abort(); } catch (e) {}
       }
 
       this.recognition = new SpeechRecognition();
@@ -266,25 +302,78 @@ export class VoiceEngine {
       // Set language BCP-47 tag for recognition (hi-IN, mr-IN, te-IN, en-IN)
       const targetBCP47 = this.getLangBCP47(lang);
       this.recognition.lang = targetBCP47;
-      this.recognition.continuous = false;
-      this.recognition.interimResults = false;
+      this.recognition.continuous = true;
+      this.recognition.interimResults = true;
+      this.recognition.maxAlternatives = 1;
 
       this.recognition.onresult = (event: any) => {
-        const transcript = event.results[0][0].transcript;
-        this.playAudioFeedback('success');
-        onResult(transcript);
+        let interimTranscript = '';
+        let newFinalText = '';
+
+        for (let i = event.resultIndex; i < event.results.length; ++i) {
+          const res = event.results[i];
+          if (res.isFinal) {
+            newFinalText += res[0].transcript + ' ';
+          } else {
+            interimTranscript += res[0].transcript;
+          }
+        }
+
+        if (newFinalText.trim()) {
+          this.accumulatedTranscript += newFinalText;
+          this.playAudioFeedback('success');
+          onResult(this.accumulatedTranscript.trim());
+        }
+
+        if (onInterimResult) {
+          const displayText = (this.accumulatedTranscript + interimTranscript).trim();
+          if (displayText) {
+            onInterimResult(displayText);
+          }
+        }
       };
 
       this.recognition.onerror = (event: any) => {
-        console.warn('Speech Recognition notice (', event.error, '), using multi-language sample input.');
-        if (event.error !== 'aborted') {
+        const errType = event.error;
+        console.warn('Speech Recognition event notice:', errType);
+
+        if (errType === 'no-speech') {
+          // Restart listening seamlessly if still in listening state
+          if (this.isListening) {
+            try { this.recognition.start(); } catch (e) {}
+          }
+          return;
+        }
+
+        if (errType === 'not-allowed' || errType === 'service-not-allowed') {
+          if (onError) onError('Microphone access blocked in browser settings.');
+          this.stopListening();
+          return;
+        }
+
+        if (errType === 'network') {
+          console.warn('Web Speech API network connection error. Using simulated fallback.');
+          if (onError) onError('Cloud STT offline. Switching to simulated voice input.');
+          this.stopListening();
           this.simulateSpeechInput(lang, onResult, onEnd);
-        } else {
-          if (onError) onError(event.error);
+          return;
+        }
+
+        if (errType !== 'aborted') {
+          if (onError) onError(`Speech notice (${errType}). Using simulation.`);
+          this.stopListening();
+          this.simulateSpeechInput(lang, onResult, onEnd);
         }
       };
 
       this.recognition.onend = () => {
+        // If continuous recognition stopped naturally but user is still in listening state, restart
+        if (this.isListening) {
+          try {
+            this.recognition.start();
+            return;
+          } catch (e) {}
+        }
         this.isListening = false;
         if (onEnd) onEnd();
       };
@@ -292,20 +381,162 @@ export class VoiceEngine {
       this.isListening = true;
       this.recognition.start();
       return true;
-    } catch (e) {
-      console.warn('Speech recognition exception, using multi-language simulated input:', e);
+    } catch (e: any) {
+      console.warn('Speech recognition start exception:', e);
+      if (onError) onError('Mic error. Using simulation mode.');
       this.simulateSpeechInput(lang, onResult, onEnd);
       return false;
     }
   }
 
+  /**
+   * Evaluates spoken symptom input or case details and provides immediate spoken voice guidance (TTS)
+   * in the worker's selected language.
+   */
+  public static speakIncidentGuidance(
+    spokenText: string,
+    lang: LanguageCode
+  ): { topic: string; guidanceText: string } {
+    const lower = spokenText.toLowerCase();
+
+    const incidentDict: Record<
+      string,
+      Record<LanguageCode, { topic: string; text: string }>
+    > = {
+      eclampsia: {
+        en: {
+          topic: 'Eclampsia / Seizures Protocol',
+          text: 'Emergency Alert: Suspected Eclampsia or Convulsions. Place mother immediately on her left side. Ensure clear airway. Do not restrain during seizure. Call 108 emergency transport immediately.'
+        },
+        hi: {
+          topic: 'आक्षेप / दौरे आपातकालीन नियम',
+          text: 'आपातकालीन चेतावनी: दौरे का संदेह। मां को तुरंत बाईं करवट लेटाएं। वायुमार्ग साफ रखें। दौरे के समय जबरदस्ती न रोकें। 108 एम्बुलेंस तुरंत बुलाएं।'
+        },
+        mr: {
+          topic: 'झटके आणि फिट्स उपचार',
+          text: 'आणीबाणीचा इशारा: गरोदरपणात झटके किंवा फिट्सचा त्रास. माता तात्काळ डाव्या कुशीवर झोपवा. श्वासमार्ग मोकळा ठेवा. 108 ॲम्बुलन्स तात्काळ बोलवा.'
+        },
+        te: {
+          topic: 'ఫిట్స్ అత్యవసర చికిత్స',
+          text: 'అత్యవసర హెచ్చరిక: ఫిట్స్ మరియు మూర్ఛల ప్రమాదం. తల్లిని వెంటనే ఎడమ వైపు తిప్పి పడుకోబెట్టండి. శ్వాసమార్గాన్ని శుభ్రంగా ఉంచండి. 108 అంబులెన్స్‌ను వెంటనే పిలవండి.'
+        }
+      },
+      bleeding: {
+        en: {
+          topic: 'Maternal Hemorrhage Protocol',
+          text: 'Emergency Alert: Maternal Bleeding detected. Keep mother lying flat with legs elevated. Keep patient warm with blankets. Arrange immediate referral to First Referral Unit.'
+        },
+        hi: {
+          topic: 'रक्तस्राव आपातकालीन प्रोटोकॉल',
+          text: 'आपातकालीन चेतावनी: अत्यधिक रक्तस्राव। मां को सीधा लेटाकर पैर ऊपर उठाएं। मरीज को गर्म रखें और तुरंत अस्पताल भेजें।'
+        },
+        mr: {
+          topic: 'अति रक्तस्राव उपचार नियम',
+          text: 'आणीबाणीचा इशारा: अति रक्तस्राव. मातेला सरळ झोपवून पाय वर करा. मातेला उबदार ठेवा आणि तात्काळ रुग्णालयात पाठवा.'
+        },
+        te: {
+          topic: 'అధిక రక్తస్రావం అత్యవసర చర్యలు',
+          text: 'అత్యవసర హెచ్చరిక: అధిక రక్తస్రావం. తల్లిని నిటారుగా పడుకోబెట్టి కాళ్లను పైకి లేపండి. వెంటనే ఆసుపత్రికి పంపండి.'
+        }
+      },
+      hypertension: {
+        en: {
+          topic: 'Severe Hypertension Guidance',
+          text: 'Warning: Severe High Blood Pressure. Place patient in a quiet dark room. Monitor blood pressure every 15 minutes. Notify Medical Officer and prepare emergency referral.'
+        },
+        hi: {
+          topic: 'उच्च रक्तचाप मार्गदर्शन',
+          text: 'चेतावनी: गंभीर उच्च रक्तचाप। मरीज को शांत और अंधेरे कमरे में रखें। हर 15 मिनट में बीपी जांचें और मेडिकल ऑफिसर को सूचित करें।'
+        },
+        mr: {
+          topic: 'उच्च रक्तदाब मार्गदर्शन',
+          text: 'इशारा: गंभीर उच्च रक्तदाब. रुग्णाला शांत खोलीत ठेवा. दर १५ मिनिटांनी रक्तदाब तपासा आणि डॉक्टरांशी संपर्क साधा.'
+        },
+        te: {
+          topic: 'తీవ్రమైన బిపి మార్గదర్శకాలు',
+          text: 'హెచ్చరిక: తీవ్రమైన బిపి. రోగిని ప్రశాంతమైన గదిలో ఉంచండి. ప్రతి 15 నిమిషాలకు బిపి పరీక్షించండి.'
+        }
+      },
+      default: {
+        en: {
+          topic: 'Voice Assistance',
+          text: 'How can I help you? Please tell me the symptoms or emergency protocol you need assistance with.'
+        },
+        hi: {
+          topic: 'ध्वनि सहायता',
+          text: 'मैं आपकी क्या सहायता कर सकता हूँ? कृपया मातृ लक्षण या आपातकालीन सहायता के बारे में बताएं।'
+        },
+        mr: {
+          topic: 'आवाज साहाय्य',
+          text: 'मी तुम्हाला कशी मदत करू शकतो? कृपया मातेची लक्षणे किंवा आवश्यक मदत सांगा.'
+        },
+        te: {
+          topic: 'వాయిస్ సహాయం',
+          text: 'నేను మీకు ఎలా సహాయపడగలను? దయచేసి లక్షణాలు లేదా అత్యవసర సాయం గురించి చెప్పండి.'
+        }
+      }
+    };
+
+    let selectedKey = 'default';
+    if (
+      lower.includes('seizure') ||
+      lower.includes('fits') ||
+      lower.includes('convulsion') ||
+      lower.includes('eclampsia') ||
+      lower.includes('दौरे') ||
+      lower.includes('झटके') ||
+      lower.includes('फिट्स')
+    ) {
+      selectedKey = 'eclampsia';
+    } else if (
+      lower.includes('bleeding') ||
+      lower.includes('blood') ||
+      lower.includes('hemorrhage') ||
+      lower.includes('रक्तस्राव') ||
+      lower.includes('खून') ||
+      lower.includes('రక్త')
+    ) {
+      selectedKey = 'bleeding';
+    } else if (
+      lower.includes('headache') ||
+      lower.includes('bp') ||
+      lower.includes('pressure') ||
+      lower.includes('160') ||
+      lower.includes('110') ||
+      lower.includes('सिरदर्द') ||
+      lower.includes('डोकेदुखी') ||
+      lower.includes('रक्तदाब')
+    ) {
+      selectedKey = 'hypertension';
+    }
+
+    const info = incidentDict[selectedKey]?.[lang] || incidentDict[selectedKey].en;
+    
+    // Speak out the guidance text
+    this.speakText(info.text, lang);
+
+    return {
+      topic: info.topic,
+      guidanceText: info.text
+    };
+  }
+
   public static stopListening(): void {
-    if (this.recognition && this.isListening) {
+    this.isListening = false;
+    if (this.recognition) {
       try {
         this.recognition.stop();
       } catch (e) {}
-      this.isListening = false;
+      this.recognition = null;
     }
+
+    if (this.mediaStream) {
+      try {
+        this.mediaStream.getTracks().forEach((track) => track.stop());
+      } catch (e) {}
+      this.mediaStream = null;
+    }
+    this.audioAnalyser = null;
   }
 
   /**
