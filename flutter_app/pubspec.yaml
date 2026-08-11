@@ -1,0 +1,25 @@
+name: matri_suraksha_flutter
+description: Matri Suraksha (Maternal Emergency Support) Mobile App Prototype
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.6
+  hive: ^2.2.3
+  hive_flutter: ^1.1.0
+  flutter_tts: ^3.8.5
+  speech_to_text: ^6.6.0
+  url_launcher: ^6.2.5
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^3.0.0
+
+flutter:
+  uses-material-design: true
