@@ -117,6 +117,6 @@ def create_emergency_video_workflow(output_path):
     print(f"Emergency video workflow created at {output_path}")
 
 if __name__ == "__main__":
-    out_dir = r"c:\Users\adity\.gemini\antigravity-ide\scratch\matri-suraksha-app"
+    out_dir = os.path.dirname(os.path.abspath(__file__))
     create_architecture_diagram(os.path.join(out_dir, "architecture_diagram.png"))
     create_emergency_video_workflow(os.path.join(out_dir, "emergency_video_workflow.png"))
